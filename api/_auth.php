@@ -1,12 +1,53 @@
 <?php
+
 declare(strict_types=1);
 
 require_once __DIR__ . '/_db.php';
 
+// Keeps logins in the database, because Vercel doesn't keep session files
+class DbSessionHandler implements SessionHandlerInterface
+{
+    public function open(string $path, string $name): bool
+    {
+        return true;
+    }
+    public function close(): bool
+    {
+        return true;
+    }
+
+    public function read(string $id): string|false
+    {
+        $stmt = getDB()->prepare('SELECT data FROM sessions WHERE id = ? AND updated_at > ?');
+        $stmt->execute([$id, time() - 86400]);
+        return (string) ($stmt->fetchColumn() ?: '');
+    }
+
+    public function write(string $id, string $data): bool
+    {
+        $stmt = getDB()->prepare('REPLACE INTO sessions (id, data, updated_at) VALUES (?, ?, ?)');
+        return $stmt->execute([$id, $data, time()]);
+    }
+
+    public function destroy(string $id): bool
+    {
+        return getDB()->prepare('DELETE FROM sessions WHERE id = ?')->execute([$id]);
+    }
+
+    public function gc(int $max_lifetime): int|false
+    {
+        $stmt = getDB()->prepare('DELETE FROM sessions WHERE updated_at < ?');
+        $stmt->execute([time() - 86400]);
+        return $stmt->rowCount();
+    }
+}
+
 if (session_status() === PHP_SESSION_NONE) {
+    session_set_save_handler(new DbSessionHandler(), true);
     session_set_cookie_params([
         'httponly' => true,
-        'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https',
         'samesite' => 'Lax',
         'path' => '/',
     ]);
